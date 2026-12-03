@@ -108,15 +108,54 @@ function corGeomorf(p){
   const b=NATUREZA_GMF[String(p.natureza||'').toLowerCase()]||[200,10,70];
   return varia(b, p.nm_unidade, 1.4);
 }
-const USO=[
+// Classes do IBGE (2020, grade de 1 km), com as cores que o próprio WMS usa.
+const USO_IBGE=[
   ['#FF0000','Área artificial'],['#EBE628','Área agrícola'],['#CD8900','Pastagem com manejo'],
   ['#D4E885','Mosaico de ocupações em área florestal'],['#009059','Silvicultura'],
   ['#73A800','Vegetação florestal'],['#BEB9F5','Área úmida'],['#CEB464','Vegetação campestre'],
   ['#D79964','Mosaico de ocupações em área campestre'],['#8CFFFF','Corpo d’água continental'],
   ['#2D98DA','Corpo d’água costeiro'],['#888888','Área descoberta']
 ].map(([c,n])=>({cor:c,rotulo:n,rgb:[1,3,5].map(k=>parseInt(c.slice(k,k+2),16))}));
+// Classes do mapa anual de 10 m da Impact Observatory/Esri (Sentinel-2), com
+// as cores do serviço. "Rangeland" junta campo, pastagem e arbustos.
+const USO_ESRI=[
+  ['#ED022A','Área construída'],['#FFDB5C','Agricultura'],['#EFCFA8','Campo, pastagem e vegetação arbustiva'],
+  ['#358221','Vegetação arbórea'],['#87D19E','Vegetação alagável'],['#1A5BAB','Água'],
+  ['#EDE9E4','Solo exposto'],['#C8C8C8','Nuvens (sem classificação)']
+].map(([c,n])=>({cor:c,rotulo:n,rgb:[1,3,5].map(k=>parseInt(c.slice(k,k+2),16))}));
+const ESRI_LC='https://ic.imagery1.arcgis.com/arcgis/rest/services/Sentinel2_10m_LandCover/ImageServer';
+const ANOS_ESRI=[2017,2018,2019,2020,2021,2022,2023,2024,2025];
+const tempoEsri=a=>Date.UTC(a,6,1);
+const USO_FONTES={
+  esri:{nome:'10 m',fonte:a=>'Impact Observatory, Microsoft e Esri — Sentinel-2 10 m Land Use/Land Cover, '+a,
+        classes:USO_ESRI},
+  ibge:{nome:'1 km (IBGE)',fonte:()=>'IBGE — Monitoramento da Cobertura e Uso da Terra, 2020 (grade de 1 km)',
+        classes:USO_IBGE}
+};
 
-const UC_COR={'Proteção Integral':['#2E7D32','#1B5E20'],'Uso Sustentável':['#9CCC65','#558B2F']};
+// Uma cor por unidade de conservação, na ordem da área que ocupam no município.
+const PALETA_UC=['#2E8B57','#E07B39','#5B6BBF','#D4A017','#C2477F','#3BA3A8','#8E5BB5','#9C6B30',
+  '#6FAF3A','#E25A5A','#4A90C2','#B5A642'];
+const SIGLAS_UC=[['Área de Proteção Ambiental','APA'],['Área de Relevante Interesse Ecológico','ARIE'],
+  ['Estação Ecológica','EE'],['Floresta Nacional','FLONA'],['Floresta Estadual','FE'],['Monumento Natural','MN'],
+  ['Parque Nacional','PARNA'],['Parque Estadual','PE'],['Parque Natural Municipal','PNM'],['Parque Municipal','PM'],
+  ['Refúgio de Vida Silvestre','RVS'],['Reserva Biológica','REBIO'],['Reserva Extrativista','RESEX'],
+  ['Reserva de Desenvolvimento Sustentável','RDS'],['Reserva Particular do Patrimônio Natural','RPPN'],
+  ['Reserva de Fauna','REFAU']];
+function siglaUC(nome){
+  let t=String(nome||'');
+  for(const [l,s] of SIGLAS_UC) if(t.toLowerCase().startsWith(l.toLowerCase())){ t=s+t.slice(l.length); break; }
+  return abrevia(t.replace(/\s+(da|do|de|das|dos)\s+/gi,' $1 ').trim(),30);
+}
+function abrevia(t,max){ t=String(t||'').trim(); return t.length>max?t.slice(0,max-1).replace(/[\s,–—-]+$/,'')+'…':t; }
+
+// Drenagem: onde o IBGE já publicou a BC100 (1:100.000, cerca de duas vezes
+// mais densa), usa ela; no resto do país, a BC250.
+const BC100_DREN={12:'CCAR:BC100_AC_2023_Trecho_Drenagem_L',27:'CCAR:BC100_AL_2022_Trecho_Drenagem_L',
+  32:'CCAR:BC100_ES_Trecho_Drenagem_L',52:'CCAR:BC100_GO_DF_2022_Trecho_Drenagem_L',
+  53:'CCAR:BC100_GO_DF_2022_Trecho_Drenagem_L',43:'CCAR:BC100_RS_2021_Trecho_Drenagem_L',
+  28:'CCAR:BC100_SE_2019_Trecho_Drenagem_L'};
+const F_BC100='IBGE — Base Cartográfica Contínua 1:100.000 (BC100)';
 
 /* =========================== camadas ===========================
  * tipo: 'area' (polígonos que dividem o território: sai % por classe),
@@ -132,75 +171,89 @@ const CAMADAS=[
    classe:p=>{ const j=String(p.jurisdicao||'');
      return /federal/i.test(j)?{k:'f',rotulo:'Rodovia federal',cor:'#C0392B',w:2.2}
           : /estadual/i.test(j)?{k:'e',rotulo:'Rodovia estadual',cor:'#E08A1E',w:1.7}
-          : {k:'m',rotulo:'Outras rodovias',cor:'#8A8F94',w:1.1}; }},
+          : {k:'m',rotulo:'Outras rodovias',cor:'#5F666D',w:1.3}; }},
   {id:'fer',grupo:'Referência',nome:'Ferrovias',tipo:'linha',fonte:F_BC250,
    wfs:'CCAR:BC250_2025_fer_trecho_ferroviario_l',amostra:['linha','#2B2B2B'],
-   classe:()=>({k:'fer',rotulo:'Ferrovia',cor:'#2B2B2B',w:1.4})},
+   classe:()=>({k:'fer',rotulo:'Ferrovia',cor:'#1A1A1A',w:3,ferrovia:true})},
+  // Toda feição desta camada é do tipo "curso d'água" na base do IBGE; o
+  // regime (permanente/intermitente) vem quase sempre "desconhecido", então
+  // não dá para separar na legenda sem inventar.
   {id:'hid',grupo:'Água',nome:'Cursos d’água',tipo:'linha',fonte:F_BC250,
    wfs:'CCAR:BC250_2025_hid_trecho_drenagem_l',amostra:['linha',AGUA_L],
-   classe:p=>/intermit|temporár/i.test(p.regime||'')
-     ?{k:'int',rotulo:'Curso d’água intermitente',cor:AGUA_L,w:.9,tracejado:true}
-     :{k:'per',rotulo:'Curso d’água permanente',cor:AGUA_L,w:1.1}},
+   classe:()=>({k:'cur',rotulo:'Curso d’água',cor:AGUA_L,w:1.1})},
   {id:'mda',grupo:'Água',nome:'Massas d’água',tipo:'area',fonte:F_BC250,
    wfs:'CCAR:BC250_2025_hid_massa_dagua_a',amostra:['area',AGUA],
-   classe:p=>({k:p.tipomassadagua||'Massa d’água',rotulo:p.tipomassadagua||'Massa d’água',cor:AGUA})},
+   classe:p=>({k:p.tipomassadagua||'Massa d’água',rotulo:p.tipomassadagua||'Massa d’água',cor:AGUA}),
+   rotuloDe:p=>p.nome?abrevia(p.nome,26):''},
   {id:'uc',grupo:'Áreas protegidas e territórios',nome:'Unidades de conservação',tipo:'sobre',
    fonte:'MMA — Cadastro Nacional de Unidades de Conservação (CNUC), ago. 2025',
    local:'dados/camadas/uc/{UF}.json',amostra:['area','#7CB342'],
-   classe:p=>{ const g=UC_COR[p.grupo]?p.grupo:'Uso Sustentável';
-     return {k:g,rotulo:g,cor:UC_COR[g][0],borda:UC_COR[g][1],tracejado:g==='Uso Sustentável'}; },
-   nomeDe:p=>p.nome+(p.esfera?' ('+p.esfera.toLowerCase()+')':'')},
+   // a cor sai por unidade, depois de medir a área (ver coresUC)
+   classe:p=>{ const g=p.grupo==='Proteção Integral'?'Proteção Integral':'Uso Sustentável';
+     return {k:g,rotulo:g,cor:'#7CB342'}; },
+   nomeDe:p=>p.nome+(p.esfera?' ('+p.esfera.toLowerCase()+')':''),
+   rotuloDe:p=>siglaUC(p.nome)},
   {id:'ti',grupo:'Áreas protegidas e territórios',nome:'Terras indígenas',tipo:'sobre',
    fonte:'IBGE — Terras indígenas da base territorial do Censo 2022 (fonte original: FUNAI)',
    wfs:'CGMAT:qg_2022_610_terraindigena__v02',amostra:['area','#C98B4F'],
    classe:()=>({k:'ti',rotulo:'Terra indígena',cor:'#D9A46C',borda:'#8D5524'}),
-   nomeDe:p=>(p.nm_ti||p.nm_funai)+(p.fase?' — '+String(p.fase).toLowerCase():'')},
+   nomeDe:p=>(p.nm_ti||p.nm_funai)+(p.fase?' — '+String(p.fase).toLowerCase():''),
+   rotuloDe:p=>abrevia(p.nm_ti||p.nm_funai,30)},
   {id:'tq',grupo:'Áreas protegidas e territórios',nome:'Territórios quilombolas',tipo:'sobre',
    fonte:'IBGE — Territórios quilombolas da base territorial do Censo 2022 (fontes originais: INCRA e órgãos estaduais)',
    wfs:'CGMAT:qg_2022_620_territorioquilombola__v02',amostra:['area','#9A7FD1'],
    classe:()=>({k:'tq',rotulo:'Território quilombola',cor:'#B39DDB',borda:'#5E35B1'}),
-   nomeDe:p=>p.nm_tq},
+   nomeDe:p=>p.nm_tq,
+   rotuloDe:p=>abrevia(p.nm_tq,30)},
   {id:'uso',grupo:'Meio físico e biótico',nome:'Cobertura e uso da terra',tipo:'wms',
-   fonte:'IBGE — Monitoramento da Cobertura e Uso da Terra, 2020 (grade de 1 km)',
-   wms:'CREN:Cobertura_uso_terra_2020_Brasil_serie_revisada',amostra:['area','#CD8900']},
+   fonte:'',wms:'CREN:Cobertura_uso_terra_2020_Brasil_serie_revisada',amostra:['area','#CD8900']},
   {id:'veg',grupo:'Meio físico e biótico',nome:'Vegetação',tipo:'area',fonte:F_BDIA,
    wfs:'BDIA:vege_area',amostra:['area','#7FA35B'],
    classe:p=>{ const r=ehAgua(p.leg_sup)?'Corpo d’água':(p.legenda_2||p.legenda||'—');
-     return {k:r,rotulo:r,cor:corVegetacao(p)}; }},
+     return {k:r,rotulo:r,cor:corVegetacao(p)}; },
+   rotuloDe:p=>{ const c=String(p.legenda||'').split(' - ')[0].trim(); return c&&c.length<=7?c:abrevia(p.legenda_2,22); }},
   {id:'geo',grupo:'Meio físico e biótico',nome:'Geologia (litologia)',tipo:'area',fonte:F_BDIA,
    wfs:'BDIA:geol_area',amostra:['area','#F3A4B8'],
    classe:p=>{ if(ehAgua(p.nm_tempo_g)||ehAgua(p.nm_unidade))
        return {k:'agua',rotulo:'Corpo d’água',cor:AGUA};
      const k=p.letra_simb||p.nm_unidade;
-     return {k,rotulo:(p.letra_simb?p.letra_simb+' — ':'')+(p.nm_unidade||''),cor:corGeologia(p)}; }},
+     return {k,rotulo:(p.letra_simb?p.letra_simb+' — ':'')+(p.nm_unidade||''),cor:corGeologia(p)}; },
+   rotuloDe:p=>ehAgua(p.nm_tempo_g)||ehAgua(p.nm_unidade)?'':(p.letra_simb||abrevia(p.nm_unidade,20))},
   {id:'sol',grupo:'Meio físico e biótico',nome:'Solos',tipo:'area',fonte:F_BDIA,
    wfs:'BDIA:pedo_area',amostra:['area','#D98B5F'],
    classe:p=>{ const r=ehAgua(p.legenda)?'Corpo d’água':(p.legenda||'—');
-     return {k:r,rotulo:r,cor:corSolo(p)}; }},
+     return {k:r,rotulo:r,cor:corSolo(p)}; },
+   rotuloDe:p=>ehAgua(p.legenda)||/urbana/i.test(p.legenda||'')?'':String(p.legenda||'').split(' - ')[0].trim()},
   {id:'gmf',grupo:'Meio físico e biótico',nome:'Geomorfologia',tipo:'area',fonte:F_BDIA,
    wfs:'BDIA:geom_area',amostra:['area','#C9A27E'],
    classe:p=>{ const r=ehAgua(p.nm_unidade)?'Corpo d’água':(p.nm_unidade||'—');
-     return {k:r,rotulo:r,cor:corGeomorf(p)}; }},
+     return {k:r,rotulo:r,cor:corGeomorf(p)}; },
+   rotuloDe:p=>ehAgua(p.nm_unidade)?'':abrevia(p.nm_unidade,22)},
 ];
 const CAM=Object.fromEntries(CAMADAS.map(c=>[c.id,c]));
 // ordem de desenho, de baixo para cima
 const ORDEM=['uso','geo','sol','gmf','veg','mda','uc','ti','tq','hid','fer','rod','sede'];
 
+// Todos os filtros abrem sem fundo e com o entorno oculto: o mapa sai limpo e
+// cada um liga o que quiser.
 const PRESETS=[
-  {id:'loc',nome:'Localização',cam:['viz','sede','rod','fer','mda'],fundo:'claro',fora:'mostrar',
-   els:['loc']},
-  {id:'uso',nome:'Uso e cobertura',cam:['viz','uso','sede'],fundo:'nenhum',fora:'ocultar'},
-  {id:'veg',nome:'Vegetação',cam:['viz','veg','sede'],fundo:'nenhum',fora:'ocultar'},
-  {id:'hid',nome:'Hidrografia',cam:['viz','hid','mda','sede'],fundo:'relevo',fora:'esmaecer'},
-  {id:'ap',nome:'Áreas protegidas',cam:['viz','uc','sede'],fundo:'claro',fora:'esmaecer'},
-  {id:'ct',nome:'Comunidades tradicionais',cam:['viz','ti','tq','sede'],fundo:'claro',fora:'esmaecer'},
-  {id:'geo',nome:'Geologia',cam:['viz','geo','sede'],fundo:'nenhum',fora:'ocultar'},
-  {id:'sol',nome:'Solos',cam:['viz','sol','sede'],fundo:'nenhum',fora:'ocultar'},
-  {id:'gmf',nome:'Geomorfologia',cam:['viz','gmf','sede'],fundo:'nenhum',fora:'ocultar'},
+  {id:'loc',nome:'Localização',cam:['viz','sede','rod','fer','mda'],els:['loc']},
+  {id:'uso',nome:'Uso e cobertura',cam:['viz','uso','sede']},
+  {id:'veg',nome:'Vegetação',cam:['viz','veg','sede']},
+  {id:'hid',nome:'Hidrografia',cam:['viz','hid','mda','sede']},
+  {id:'ap',nome:'Áreas protegidas',cam:['viz','uc','sede']},
+  {id:'ct',nome:'Comunidades tradicionais',cam:['viz','ti','tq','sede']},
+  {id:'geo',nome:'Geologia',cam:['viz','geo','sede']},
+  {id:'sol',nome:'Solos',cam:['viz','sol','sede']},
+  {id:'gmf',nome:'Geomorfologia',cam:['viz','gmf','sede']},
 ];
-const TITULOS={loc:'Mapa de localização',uso:'Cobertura e uso da terra',veg:'Vegetação',
-  hid:'Hidrografia',ap:'Unidades de conservação',ct:'Terras indígenas e territórios quilombolas',
-  geo:'Geologia',sol:'Solos',gmf:'Geomorfologia'};
+// O título acompanha as camadas ligadas, não o botão apertado por último.
+const TEMAS=[['uso','Cobertura e uso da terra'],['veg','Vegetação'],['geo','Geologia'],['sol','Solos'],
+  ['gmf','Geomorfologia'],['uc','Unidades de conservação'],['ti','Terras indígenas'],
+  ['tq','Territórios quilombolas'],['hid','Hidrografia']];
+// Camadas que aceitam rótulo, e as que já vêm com ele ligado.
+const ROTULAVEIS=['viz','sede','rod','hid','mda','uc','ti','tq','veg','geo','sol','gmf'];
+const ROT_PADRAO=['viz','sede','rod','hid','ti','tq'];
 
 const FUNDOS={
   claro:{nome:'Claro',url:'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
@@ -215,8 +268,9 @@ const FUNDOS={
 };
 const FORA={mostrar:['Mostrar',0],esmaecer:['Esmaecer',.62],ocultar:['Ocultar',1]};
 const ELEMENTOS=[['tit','Título'],['leg','Legenda'],['nor','Norte'],['esc','Escala'],
-  ['coo','Coordenadas'],['gra','Grade'],['rot','Rótulos'],['loc','Localização'],['fon','Fontes']];
-const ELS_PADRAO=['tit','leg','nor','esc','coo','rot','fon'];
+  ['coo','Coordenadas'],['gra','Grade'],['loc','Localização'],['fon','Fontes']];
+const ELS_PADRAO=['tit','leg','nor','esc','coo','fon'];
+const TIPOS_ROD=[['f','Federal'],['e','Estadual'],['m','Outras']];
 
 /* ============================ estado ============================ */
 let pronto=false;
@@ -226,22 +280,28 @@ const cache=new Map();        // chave cod|camada -> dados processados
 
 function estadoPadrao(p){
   const pr=PRESETS.find(x=>x.id===p)||PRESETS[0];
-  return {p:pr.id,c:new Set(pr.cam),f:pr.fundo,o:pr.fora,
-          e:new Set([...ELS_PADRAO,...(pr.els||[])]),t:''};
+  return {p:pr.id,c:new Set(pr.cam),f:'nenhum',o:'ocultar',
+          e:new Set([...ELS_PADRAO,...(pr.els||[])]),t:'',
+          r:new Set(ROT_PADRAO),rt:new Set(['f','e','m']),u:'esri',a:ANOS_ESRI[ANOS_ESRI.length-1]};
 }
+// p~camadas~fundo~fora~elementos~título~rótulos~tipos de rodovia~fonte do uso~ano
 function serializa(){
   return [est.p,[...est.c].join('.'),est.f,est.o,[...est.e].join('.'),
-          tituloLivre?est.t:''].join('~');
+          tituloLivre?est.t:'',[...est.r].join('.'),[...est.rt].join('.'),est.u,est.a].join('~');
 }
 function desserializa(s){
   if(!s) return estadoPadrao('loc');
-  const [p,c,f,o,e,t]=String(s).split('~');
+  const [p,c,f,o,e,t,r,rt,u,a]=String(s).split('~');
   const base=estadoPadrao(p);
   if(c!==undefined) base.c=new Set(c.split('.').filter(x=>CAM[x]));
   if(FUNDOS[f]) base.f=f;
   if(FORA[o]) base.o=o;
   if(e!==undefined) base.e=new Set(e.split('.').filter(x=>ELEMENTOS.some(([k])=>k===x)));
   if(t){ base.t=t; tituloLivre=true; } else tituloLivre=false;
+  if(r!==undefined) base.r=new Set(r.split('.').filter(x=>ROTULAVEIS.includes(x)));
+  if(rt!==undefined&&rt!=='') base.rt=new Set(rt.split('.').filter(x=>TIPOS_ROD.some(([k])=>k===x)));
+  if(USO_FONTES[u]) base.u=u;
+  if(ANOS_ESRI.includes(+a)) base.a=+a;
   return base;
 }
 const aviso=()=>ctx&&ctx.aoMudar&&ctx.aoMudar(serializa());
@@ -366,7 +426,9 @@ async function wfs(tipo,bb,filtro){
     const partes=await Promise.all([[bb[0],bb[1],mx,my],[mx,bb[1],bb[2],my],
       [bb[0],my,mx,bb[3]],[mx,my,bb[2],bb[3]]].map(b=>wfs1(tipo,b,filtro)));
     const vistos=new Set(), out=[];
-    for(const fs of partes) for(const f of fs){ const k=f.id||JSON.stringify(f.properties);
+    // o id que o GeoServer devolve muda a cada pedido (visões sem chave), então
+    // a mesma feição vinda de dois pedaços se reconhece pelos atributos e pela geometria
+    for(const fs of partes) for(const f of fs){ const k=JSON.stringify(f.properties)+'|'+contaVertices(f.geometry)+'|'+bboxDe(f.geometry).join(',');
       if(!vistos.has(k)){ vistos.add(k); out.push(f); } }
     out.parcial=partes.some(p=>p.length>=MAXF);
     return out;
@@ -411,26 +473,53 @@ async function carregaBase(){
   status.viz={n:dados.viz.length};
 }
 
+// Que retângulo pedir. Referências (sedes, rodovias, ferrovias) sempre com
+// folga, para dar contexto. Camadas temáticas só com margem curta quando o
+// entorno está oculto; quando ele aparece, com a mesma folga — senão o mapa
+// mostraria o tema só dentro de um retângulo justo. Município muito grande
+// fica sempre no retângulo justo: a folga multiplicaria o volume baixado.
+const grande=()=>(bbTema[2]-bbTema[0])*(bbTema[3]-bbTema[1])>1.2;
+function escopoDe(id){
+  if(['sede','rod','fer'].includes(id)) return 'p';
+  return est.o!=='ocultar'&&!grande()?'p':'t';
+}
+function fonteDe(id){
+  if(id==='hid') return BC100_DREN[ctx.ufCod]?F_BC100:F_BC250;
+  if(id==='uso') return USO_FONTES[est.u].fonte(est.a);
+  return CAM[id].fonte;
+}
+
 async function carrega(id){
   const cam=CAM[id];
-  if(!cam||cam.tipo==='ref'||dados[id]!==undefined||status[id]&&status[id].carregando) return;
-  const chave=ctx.cod+'|'+id;
-  if(cache.has(chave)){ dados[id]=cache.get(chave); processa(id); return; }
+  if(!cam||cam.tipo==='ref'||status[id]&&status[id].carregando) return;
+  const esc0=escopoDe(id);
+  if(dados[id]!==undefined){
+    // já tem: só recarrega se agora precisa de um retângulo maior, ou se o uso mudou de fonte/ano
+    const mudouUso=id==='uso'&&dados.uso.chave!==est.u+est.a;
+    if(!mudouUso&&!(dados[id].escopo==='t'&&esc0==='p')) return;
+    delete dados[id]; alimentados.delete(id);
+  }
+  const chave=ctx.cod+'|'+id+'|'+(id==='uso'?est.u+est.a:esc0);
+  if(cache.has(chave)){ dados[id]=cache.get(chave); status[id]={n:0}; processa(id); return; }
   status[id]={carregando:true}; desenhaPainelCamadas(); mostraCarregando(+1);
   try{
-    let feats;
-    if(cam.tipo==='wms'){ feats=await medeUso(); }
+    let feats; const bb=esc0==='p'?bbPed:bbTema;
+    if(cam.tipo==='wms'){ feats=await medeUso(); feats.chave=est.u+est.a; }
     else if(cam.local){
       const j=await pegaJSON(cam.local.replace('{UF}',ctx.sigla));
       feats=(j.features||[]).filter(f=>cruza(f._bb=bboxDe(f.geometry),bbPed));
-    }else if(id==='hid'&&(bbTema[2]-bbTema[0])*(bbTema[3]-bbTema[1])>1.2){
-      // Município grande: a drenagem inteira passa de 15 mil trechos e vira
-      // um borrão azul na escala do mapa. Ficam só os cursos com nome — e,
-      // nos gigantes da Amazônia, só os que a BC250 chama de rio.
-      const gigante=(bbTema[2]-bbTema[0])*(bbTema[3]-bbTema[1])>8;
-      feats=await wfs(cam.wfs,bbTema,gigante?"strStartsWith(nome,'Rio ') = true":"nome <> ''");
-      feats.soNomeados=gigante?'rios':'nomeados';
-    }else feats=await wfs(cam.wfs,['sede','rod','fer'].includes(id)?bbPed:bbTema);
+    }else if(id==='hid'){
+      const tipo=BC100_DREN[ctx.ufCod]||cam.wfs;
+      if(grande()){
+        // Município grande: a drenagem inteira passa de 15 mil trechos e vira
+        // um borrão azul na escala do mapa. Ficam só os cursos com nome — e,
+        // nos gigantes da Amazônia, só os que a base chama de rio.
+        const gigante=(bbTema[2]-bbTema[0])*(bbTema[3]-bbTema[1])>8;
+        feats=await wfs(tipo,bbTema,gigante?"strStartsWith(nome,'Rio ') = true":"nome <> ''");
+        feats.soNomeados=gigante?'rios':'nomeados';
+      }else feats=await wfs(tipo,bb);
+    }else feats=await wfs(cam.wfs,bb);
+    feats.escopo=cam.tipo==='wms'||cam.local?'p':esc0;
     dados[id]=feats; cache.set(chave,feats);
     status[id]={nomeados:feats.soNomeados||''};
     if(feats.parcial) status[id].parcial=true;
@@ -446,86 +535,155 @@ async function carrega(id){
 
 function processa(id){
   const cam=CAM[id], fs=dados[id];
-  if(cam.tipo==='wms'){ legendas[id]=fs; status[id].n=fs.itens.length; atualizaFonte(id); return; }
+  if(cam.tipo==='wms'){ legendas[id]=fs; status[id].n=fs.itens.length; return; }
   for(const f of fs){
     const c=cam.classe?cam.classe(f.properties||{}):{k:'x',rotulo:cam.nome,cor:'#333'};
     f.properties._k=c.k; f.properties._c=c.cor; f.properties._b=c.borda||c.cor;
     f.properties._w=c.w||1; f.properties._r=c.rotulo; f._cl=c;
-    f._dentro=tocaMunicipio(f);
+    if(f._dentro===undefined) f._dentro=tocaMunicipio(f);
   }
-  const dentro=fs.filter(f=>f._dentro);
-  status[id].n=dentro.length;
-  if(cam.tipo==='area') legendas[id]=legendaArea(fs.filter(f=>f._dentro));
-  else if(cam.tipo==='sobre') legendas[id]=legendaSobre(cam,dentro);
-  else if(cam.tipo==='linha') legendas[id]=legendaLinha(dentro);
-  else if(cam.tipo==='ponto') legendas[id]={itens:dentro.length?[{tipo:'ponto',cor:'#1A1A1A',rotulo:'Sede municipal'}]:[]};
-  atualizaFonte(id);
+  status[id].n=fs.filter(f=>f._dentro).length;
+  if(cam.tipo==='area'){
+    legendas[id]={pct:areaPorClasse(fs.filter(f=>f._dentro))};
+    if(cam.wfs&&cam.wfs.startsWith('BDIA:')) fs.contorno=contornos(fs);
+  }else if(cam.tipo==='sobre'){
+    legendas[id]={total:areaPorUnidade(fs.filter(f=>f._dentro))};
+    if(id==='uc') coresUC(fs);
+  }
+  marcaVisiveis(id);
 }
 
 // Parcela da área: cada classe pintada sozinha no canvas da grade.
-function legendaArea(fs){
-  const por=new Map();
-  for(const f of fs){ const k=f._cl.k; if(!por.has(k)) por.set(k,{c:f._cl,fs:[]}); por.get(k).fs.push(f); }
-  const itens=[];
-  for(const [,{c,fs:lista}] of por){
+function areaPorClasse(fs){
+  const por=new Map(), out=new Map();
+  for(const f of fs){ const k=f._cl.k; if(!por.has(k)) por.set(k,[]); por.get(k).push(f); }
+  for(const [k,lista] of por){
     grade.c.clearRect(0,0,grade.W,grade.H); grade.c.fillStyle='#000';
     desenhaPolys(grade.c,lista.flatMap(f=>poligonos(f.geometry)),grade); grade.c.fill('evenodd');
-    const n=contaCobertos();
-    itens.push({tipo:'area',cor:c.cor,rotulo:c.rotulo,pct:n/grade.n});
+    out.set(k,contaCobertos()/grade.n);
   }
-  itens.sort((a,b)=>b.pct-a.pct);
-  return {itens,pct:true};
+  return out;
 }
-function legendaSobre(cam,fs){
-  const grupos=new Map(), lista=[];
+// Parcela de cada unidade (UC, TI, quilombo) e do conjunto, que se sobrepõe.
+function areaPorUnidade(fs){
   for(const f of fs){
-    const c=f._cl; if(!grupos.has(c.k)) grupos.set(c.k,{c,n:0});
     grade.c.clearRect(0,0,grade.W,grade.H); grade.c.fillStyle='#000';
     desenhaPolys(grade.c,poligonos(f.geometry),grade); grade.c.fill('evenodd');
-    lista.push({k:c.k,nome:cam.nomeDe(f.properties),pct:contaCobertos()/grade.n});
+    f._pct=contaCobertos()/grade.n;
   }
   grade.c.clearRect(0,0,grade.W,grade.H); grade.c.fillStyle='#000';
   desenhaPolys(grade.c,fs.flatMap(f=>poligonos(f.geometry)),grade); grade.c.fill('nonzero');
-  const total=fs.length?contaCobertos()/grade.n:0;
-  lista.sort((a,b)=>b.pct-a.pct);
-  const itens=[...grupos.values()].map(({c})=>({tipo:'area',cor:c.cor,borda:c.borda,
-    tracejado:c.tracejado,rotulo:c.rotulo,lista:lista.filter(x=>x.k===c.k)}));
-  return {itens,total};
+  return fs.length?contaCobertos()/grade.n:0;
 }
-function legendaLinha(fs){
-  const vistos=new Map();
-  for(const f of fs) if(!vistos.has(f._cl.k)) vistos.set(f._cl.k,f._cl);
-  const ordem=['f','e','m','per','int','fer'];
-  return {itens:[...vistos.values()].sort((a,b)=>ordem.indexOf(a.k)-ordem.indexOf(b.k))
-    .map(c=>({tipo:'linha',cor:c.cor,w:c.w,tracejado:c.tracejado,rotulo:c.rotulo}))};
+function escurece(hex,k){
+  const n=[1,3,5].map(i=>Math.round(parseInt(hex.slice(i,i+2),16)*k));
+  return '#'+n.map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+// Cor por unidade: as de maior área no município primeiro, as de fora depois.
+function coresUC(fs){
+  const ord=[...fs].sort((a,b)=>(b._pct||0)-(a._pct||0)||String(a.properties.nome).localeCompare(b.properties.nome));
+  ord.forEach((f,i)=>{
+    const base=PALETA_UC[i%PALETA_UC.length];
+    const cor=i<PALETA_UC.length?base:varia(hexHsl(base),f.properties.nome,.8);
+    f.properties._c=cor; f.properties._b=escurece(cor,.62); f._cor=cor;
+  });
+}
+function hexHsl(hex){
+  let [r,g,b]=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255);
+  const mx=Math.max(r,g,b), mn=Math.min(r,g,b), l=(mx+mn)/2; let h=0,s=0;
+  if(mx!==mn){ const d=mx-mn; s=l>.5?d/(2-mx-mn):d/(mx+mn);
+    h=mx===r?(g-b)/d+(g<b?6:0):mx===g?(b-r)/d+2:(r-g)/d+4; h*=60; }
+  return [h,s*100,l*100];
 }
 
-// A cobertura do solo é imagem (grade de 1 km), não vetor: a parcela de cada
-// classe sai dos pixels de uma imagem do retângulo do município, do mesmo
-// tamanho da grade, comparando cada cor com as 12 da legenda do IBGE.
-async function medeUso(){
-  const cam=CAM.uso;
-  const u=WMS+'?service=WMS&version=1.1.1&request=GetMap&styles=&format=image/png&transparent=true'+
-    '&srs=EPSG:4326&layers='+encodeURIComponent(cam.wms)+'&bbox='+bbTexto(bbMun)+
-    '&width='+grade.W+'&height='+grade.H;
-  const r=await fetch(u,{mode:'cors'}); if(!r.ok) throw new Error('HTTP '+r.status);
+// Contorno entre unidades sem as emendas das folhas 1:250.000. O BDiA foi
+// montado folha a folha, e a mesma unidade vem cortada nas bordas da folha
+// (paralelos inteiros e meridianos a cada 1°30'). Um traço que corre exatamente
+// sobre uma dessas linhas é emenda de folha, não contato entre unidades.
+function ehEmenda(a,b){
+  const lat=Math.abs(a[1]-b[1])<1e-7&&Math.abs(a[1]-Math.round(a[1]))<1e-6;
+  const lon=Math.abs(a[0]-b[0])<1e-7&&Math.abs((a[0]+180)/1.5-Math.round((a[0]+180)/1.5))<1e-6;
+  return lat||lon;
+}
+function contornos(fs){
+  const out=[];
+  for(const f of fs) for(const p of poligonos(f.geometry)) for(const r of p){
+    let atual=[r[0]];
+    for(let i=1;i<r.length;i++){
+      if(ehEmenda(r[i-1],r[i])){ if(atual.length>1) out.push(atual); atual=[r[i]]; }
+      else atual.push(r[i]);
+    }
+    if(atual.length>1) out.push(atual);
+  }
+  return {type:'FeatureCollection',features:out.map(l=>({type:'Feature',properties:{},geometry:{type:'LineString',coordinates:l}}))};
+}
+
+// O que aparece na tela fora do município, para a legenda quando o entorno
+// está à mostra.
+function marcaVisiveis(id){
+  if(!mapa||!dados[id]||!Array.isArray(dados[id])) return;
+  const b=mapa.getBounds(), vb=[b.getWest(),b.getSouth(),b.getEast(),b.getNorth()];
+  const cantos=[[vb[0],vb[1]],[vb[2],vb[1]],[vb[2],vb[3]],[vb[0],vb[3]],[(vb[0]+vb[2])/2,(vb[1]+vb[3])/2]];
+  for(const f of dados[id]){
+    const bb=f._bb||(f._bb=bboxDe(f.geometry));
+    if(!cruza(bb,vb)){ f._vis=false; continue; }
+    let v=false; const passo=Math.max(1,Math.floor(contaVertices(f.geometry)/300)); let k=0;
+    andaCoords(f.geometry,c=>{ if(!v&&(k++%passo)===0&&c[0]>=vb[0]&&c[0]<=vb[2]&&c[1]>=vb[1]&&c[1]<=vb[3]) v=true; });
+    if(!v){ const ps=poligonos(f.geometry); v=ps.length>0&&cantos.some(c=>noPoligono(c,ps)); }
+    f._vis=v;
+  }
+}
+const naLegenda=f=>f._dentro||(est.o!=='ocultar'&&f._vis);
+
+// Cobertura do solo é imagem, não vetor: a parcela de cada classe sai dos
+// pixels de uma imagem do retângulo do município, do tamanho da grade,
+// comparando cada cor com as da legenda da fonte.
+function urlUso(bb,w,h,srs){
+  if(est.u==='ibge') return WMS+'?service=WMS&version=1.1.1&request=GetMap&styles=&format=image/png&transparent=true'+
+    '&srs=EPSG:'+srs+'&layers='+encodeURIComponent(CAM.uso.wms)+'&bbox='+bbTexto(bb)+'&width='+w+'&height='+h;
+  return ESRI_LC+'/exportImage?f=image&format=png&bbox='+bbTexto(bb)+'&bboxSR='+srs+'&imageSR='+srs+
+    '&size='+w+','+h+'&time='+tempoEsri(est.a);
+}
+async function contaPixels(url,w,h,mascara){
+  const r=await fetch(url,{mode:'cors'}); if(!r.ok) throw new Error('HTTP '+r.status);
   const img=await createImageBitmap(await r.blob());
-  const c=document.createElement('canvas'); c.width=grade.W; c.height=grade.H;
-  const cc=c.getContext('2d',{willReadFrequently:true}); cc.drawImage(img,0,0,grade.W,grade.H);
-  const d=cc.getImageData(0,0,grade.W,grade.H).data, n=new Array(USO.length).fill(0);
+  const c=document.createElement('canvas'); c.width=w; c.height=h;
+  const cc=c.getContext('2d',{willReadFrequently:true}); cc.drawImage(img,0,0,w,h);
+  const d=cc.getImageData(0,0,w,h).data, cls=USO_FONTES[est.u].classes, n=new Array(cls.length).fill(0);
   let tot=0;
-  for(let i=0;i<grade.W*grade.H;i++){
-    if(!grade.mask[i]||d[i*4+3]<200) continue;
+  for(let i=0;i<w*h;i++){
+    if(mascara&&!mascara[i]) continue;
+    if(d[i*4+3]<200) continue;
     let melhor=-1, dm=1e9;
-    for(let k=0;k<USO.length;k++){
-      const q=USO[k].rgb, dd=Math.abs(q[0]-d[i*4])+Math.abs(q[1]-d[i*4+1])+Math.abs(q[2]-d[i*4+2]);
+    for(let k=0;k<cls.length;k++){
+      const q=cls[k].rgb, dd=Math.abs(q[0]-d[i*4])+Math.abs(q[1]-d[i*4+1])+Math.abs(q[2]-d[i*4+2]);
       if(dd<dm){ dm=dd; melhor=k; }
     }
     if(dm<40){ n[melhor]++; tot++; }
   }
-  const itens=USO.map((u,k)=>({tipo:'area',cor:u.cor,rotulo:u.rotulo,pct:tot?n[k]/tot:0}))
+  return {n,tot};
+}
+async function medeUso(){
+  const {n,tot}=await contaPixels(urlUso(bbMun,grade.W,grade.H,4326),grade.W,grade.H,grade.mask);
+  const cls=USO_FONTES[est.u].classes;
+  const itens=cls.map((u,k)=>({tipo:'area',cor:u.cor,rotulo:u.rotulo,pct:tot?n[k]/tot:0}))
     .filter(x=>x.pct>0).sort((a,b)=>b.pct-a.pct);
   return {itens,pct:true,cobertura:tot/grade.n};
+}
+// classes do uso que aparecem na tela (para o entorno à mostra)
+let usoVista=null, pedidoUsoVista=0;
+function medeUsoVista(){
+  clearTimeout(pedidoUsoVista);
+  if(!mapa||est.o==='ocultar'||!est.c.has('uso')){ usoVista=null; return; }
+  pedidoUsoVista=setTimeout(async()=>{
+    const b=mapa.getBounds(), vb=[b.getWest(),b.getSouth(),b.getEast(),b.getNorth()];
+    try{
+      const {n}=await contaPixels(urlUso(vb,320,240,4326),320,240,null);
+      const tot=n.reduce((a,b)=>a+b,0)||1;
+      usoVista=new Set(USO_FONTES[est.u].classes.filter((c,k)=>n[k]/tot>.002).map(c=>c.rotulo));
+      desenhaLegenda();
+    }catch(e){ console.warn('uso na tela:',e); }
+  },350);
 }
 
 /* ========================= mapa (MapLibre) ========================= */
@@ -543,17 +701,18 @@ function montaMapa(){
       mapa.addSource('fundo-'+k,{type:'raster',tiles:[f.url],tileSize:256,maxzoom:19});
       mapa.addLayer({id:'fundo-'+k,type:'raster',source:'fundo-'+k,layout:{visibility:'none'}});
     }
-    mapa.addSource('uso',{type:'raster',tileSize:256,tiles:[WMS+'?service=WMS&version=1.1.1&request=GetMap'+
-      '&layers='+encodeURIComponent(CAM.uso.wms)+'&styles=&format=image/png&transparent=true'+
-      '&srs=EPSG:3857&width=256&height=256&bbox={bbox-epsg-3857}']});
-    mapa.addLayer({id:'uso',type:'raster',source:'uso',layout:{visibility:'none'},paint:{'raster-opacity':.92,'raster-resampling':'nearest'}});
+    montaFonteUso();
     const vazio={type:'FeatureCollection',features:[]};
     for(const id of ORDEM){ if(id==='uso') continue; mapa.addSource(id,{type:'geojson',data:vazio}); }
     for(const id of ['geo','sol','gmf','veg','mda']){
+      // a borda de 1 px na própria cor cobre a fresta clara que o antialias
+      // deixaria entre dois polígonos vizinhos da mesma classe
       mapa.addLayer({id:id+'-f',type:'fill',source:id,layout:{visibility:'none'},
-        paint:{'fill-color':['get','_c'],'fill-opacity':.9}});
-      mapa.addLayer({id:id+'-l',type:'line',source:id,layout:{visibility:'none'},
-        paint:{'line-color':id==='mda'?AGUA_L:'#ffffff','line-width':id==='mda'?.6:.4,'line-opacity':.8}});
+        paint:{'fill-color':['get','_c'],'fill-outline-color':['get','_c'],'fill-opacity':.9}});
+      // contorno das unidades: fonte própria, já sem as emendas de folha
+      if(id!=='mda') mapa.addSource(id+'-cont',{type:'geojson',data:vazio});
+      mapa.addLayer({id:id+'-l',type:'line',source:id==='mda'?id:id+'-cont',layout:{visibility:'none'},
+        paint:{'line-color':id==='mda'?AGUA_L:'#ffffff','line-width':id==='mda'?.6:.5,'line-opacity':.85}});
     }
     for(const id of ['uc','ti','tq']){
       mapa.addLayer({id:id+'-f',type:'fill',source:id,layout:{visibility:'none'},
@@ -561,12 +720,13 @@ function montaMapa(){
       mapa.addLayer({id:id+'-l',type:'line',source:id,layout:{visibility:'none'},
         paint:{'line-color':['get','_b'],'line-width':1.4}});
     }
-    mapa.addLayer({id:'hid-per',type:'line',source:'hid',filter:['==',['get','_k'],'per'],
-      layout:{visibility:'none','line-cap':'round'},paint:{'line-color':AGUA_L,'line-width':1.1}});
-    mapa.addLayer({id:'hid-int',type:'line',source:'hid',filter:['==',['get','_k'],'int'],
-      layout:{visibility:'none'},paint:{'line-color':AGUA_L,'line-width':.9,'line-dasharray':[3,2]}});
+    mapa.addLayer({id:'hid-l',type:'line',source:'hid',
+      layout:{visibility:'none','line-cap':'round','line-join':'round'},paint:{'line-color':AGUA_L,'line-width':1.1}});
+    // ferrovia no símbolo de carta: traço preto com segmentos brancos alternados
+    mapa.addLayer({id:'fer-b',type:'line',source:'fer',layout:{visibility:'none'},
+      paint:{'line-color':'#1A1A1A','line-width':3.4}});
     mapa.addLayer({id:'fer-l',type:'line',source:'fer',layout:{visibility:'none'},
-      paint:{'line-color':'#2B2B2B','line-width':1.6,'line-dasharray':[4,2]}});
+      paint:{'line-color':'#ffffff','line-width':1.8,'line-dasharray':[2.5,2.5]}});
     mapa.addLayer({id:'rod-c',type:'line',source:'rod',layout:{visibility:'none','line-cap':'round','line-join':'round'},
       paint:{'line-color':'#ffffff','line-width':['+',['get','_w'],1.6]}});
     mapa.addLayer({id:'rod-l',type:'line',source:'rod',layout:{visibility:'none','line-cap':'round','line-join':'round'},
@@ -580,14 +740,17 @@ function montaMapa(){
     mapa.addSource('lim',{type:'geojson',data:{type:'Feature',properties:{},geometry:munGeo}});
     mapa.addLayer({id:'lim-h',type:'line',source:'lim',paint:{'line-color':'#ffffff','line-width':4.2,'line-opacity':.85}});
     mapa.addLayer({id:'lim-l',type:'line',source:'lim',paint:{'line-color':'#1A1A1A','line-width':2}});
+    // só a sede do município em questão
     mapa.addLayer({id:'sede-p',type:'circle',source:'sede',layout:{visibility:'none'},
-      paint:{'circle-radius':['case',['get','_alvo'],5,3],'circle-color':['case',['get','_alvo'],'#1A1A1A','#ffffff'],
-        'circle-stroke-color':['case',['get','_alvo'],'#ffffff','#5B6670'],'circle-stroke-width':['case',['get','_alvo'],1.8,1.2]}});
+      filter:['==',['get','_alvo'],true],
+      paint:{'circle-radius':5,'circle-color':'#1A1A1A','circle-stroke-color':'#ffffff','circle-stroke-width':1.8}});
     pronto=true;
     aplicaEstado(true);
   });
   mapa.on('render',agendaSobre);
-  mapa.on('moveend',()=>{ calculaRotulos(); agendaSobre(); });
+  mapa.on('moveend',()=>{
+    if(est.o!=='ocultar'){ for(const id of est.c) marcaVisiveis(id); medeUsoVista(); desenhaLegenda(); }
+    calculaRotulos(); agendaSobre(); });
   mapa.on('mousemove',e=>{ const c=el.querySelector('.cursor');
     if(c) c.textContent=fmtCoord(e.lngLat.lat,'lat',true)+'  '+fmtCoord(e.lngLat.lng,'lon',true); });
   mapa.on('mouseout',()=>{ const c=el.querySelector('.cursor'); if(c) c.textContent=''; });
@@ -600,19 +763,42 @@ function mascara(){
 }
 const CAMADAS_MAPA={uso:['uso'],geo:['geo-f','geo-l'],sol:['sol-f','sol-l'],gmf:['gmf-f','gmf-l'],
   veg:['veg-f','veg-l'],mda:['mda-f','mda-l'],uc:['uc-f','uc-l'],ti:['ti-f','ti-l'],tq:['tq-f','tq-l'],
-  hid:['hid-per','hid-int'],fer:['fer-l'],rod:['rod-c','rod-l'],sede:['sede-p'],viz:['viz-l']};
+  hid:['hid-l'],fer:['fer-b','fer-l'],rod:['rod-c','rod-l'],sede:['sede-p'],viz:['viz-l']};
+// O raster do uso muda de endereço com a fonte e o ano: a fonte é refeita.
+function montaFonteUso(){
+  const vis=mapa.getLayer('uso')?mapa.getLayoutProperty('uso','visibility'):'none';
+  if(mapa.getLayer('uso')) mapa.removeLayer('uso');
+  if(mapa.getSource('uso')) mapa.removeSource('uso');
+  const tiles=est.u==='ibge'
+    ? WMS+'?service=WMS&version=1.1.1&request=GetMap&layers='+encodeURIComponent(CAM.uso.wms)+
+      '&styles=&format=image/png&transparent=true&srs=EPSG:3857&width=256&height=256&bbox={bbox-epsg-3857}'
+    : ESRI_LC+'/exportImage?f=image&format=png&bbox={bbox-epsg-3857}&bboxSR=3857&imageSR=3857&size=256,256&time='+tempoEsri(est.a);
+  mapa.addSource('uso',{type:'raster',tileSize:256,tiles:[tiles],
+    attribution:''});
+  const antes=mapa.getLayer('geo-f')?'geo-f':undefined;
+  mapa.addLayer({id:'uso',type:'raster',source:'uso',layout:{visibility:vis},
+    paint:{'raster-opacity':.95,'raster-resampling':'nearest'}},antes);
+  montaFonteUso.chave=est.u+est.a;
+}
 
 function aplicaEstado(reenquadra){
   if(!mapa||!pronto) return;
   for(const k of Object.keys(FUNDOS)) if(FUNDOS[k].url)
     mapa.setLayoutProperty('fundo-'+k,'visibility',est.f===k?'visible':'none');
   mapa.setPaintProperty('mascara','fill-opacity',FORA[est.o][1]);
-  mapa.setFilter('sede-p',est.o==='ocultar'?['==',['get','_alvo'],true]:null);
+  const filtroRod=['in',['get','_k'],['literal',[...est.rt]]];
+  mapa.setFilter('rod-c',filtroRod); mapa.setFilter('rod-l',filtroRod);
+  if(montaFonteUso.chave!==est.u+est.a) montaFonteUso();
   for(const [id,ls] of Object.entries(CAMADAS_MAPA)){
     const on=est.c.has(id);
     ls.forEach(l=>mapa.getLayer(l)&&mapa.setLayoutProperty(l,'visibility',on?'visible':'none'));
-    if(on&&!alimentados.has(id)) carrega(id).then(()=>alimenta(id));
+    if(!on) continue;
+    const precisa=!alimentados.has(id)||(dados[id]&&dados[id].escopo==='t'&&escopoDe(id)==='p')||
+      (id==='uso'&&dados.uso&&dados.uso.chave!==est.u+est.a);
+    if(precisa) carrega(id).then(()=>alimenta(id));
+    else if(est.o!=='ocultar') marcaVisiveis(id);
   }
+  medeUsoVista();
   el.querySelector('.geo-quadro').classList.toggle('sem-borda',!tem('coo'));
   mapa.resize();
   if(reenquadra) mapa.fitBounds([[bbMun[0],bbMun[1]],[bbMun[2],bbMun[3]]],{padding:28,duration:0});
@@ -624,11 +810,13 @@ function alimenta(id){
   let fs=dados[id];
   if(id==='sede') fs=fs.map(f=>{ f.properties._alvo=String(f.properties.geocodigo)===String(ctx.cod); return f; });
   const s=mapa.getSource(id); if(s){ s.setData({type:'FeatureCollection',features:fs}); alimentados.add(id); }
+  const sc=mapa.getSource(id+'-cont'); if(sc&&fs.contorno) sc.setData(fs.contorno);
+  marcaVisiveis(id);
   calculaRotulos(); desenhaLegenda(); desenhaRodape(); agendaSobre();
 }
 
 function clique(e){
-  const ids=['uc-f','ti-f','tq-f','geo-f','sol-f','gmf-f','veg-f','mda-f','hid-per','hid-int','rod-l','fer-l']
+  const ids=['uc-f','ti-f','tq-f','geo-f','sol-f','gmf-f','veg-f','mda-f','hid-l','rod-l','fer-b']
     .filter(l=>mapa.getLayer(l)&&mapa.getLayoutProperty(l,'visibility')==='visible');
   const fs=mapa.queryRenderedFeatures([[e.point.x-3,e.point.y-3],[e.point.x+3,e.point.y+3]],{layers:ids});
   const vistos=new Set(), partes=[];
@@ -645,7 +833,7 @@ function clique(e){
     else if(cam==='sol') txt=esc(p._r)+(p.textura?'<br>Textura: '+esc(p.textura):'')+(p.relevo?'<br>Relevo: '+esc(String(p.relevo).replace(/\s+/g,' ')):'');
     else if(cam==='gmf') txt=esc(p._r)+(p.nm_dominio?'<br>'+esc(p.nm_dominio):'')+(p.categoria&&p.categoria!=='null'?'<br>Modelado: '+esc(p.categoria):'');
     else if(cam==='veg') txt=esc(p.legenda||p._r);
-    else if(cam==='hid') txt=esc(p.nome||'Curso d’água sem nome')+'<br>'+esc(p.regime||'');
+    else if(cam==='hid') txt=esc(p.nome||'Curso d’água sem nome')+(p.regime&&p.regime!=='Desconhecido'?'<br>Regime: '+esc(p.regime):'');
     else if(cam==='rod') txt=esc(p.sigla||'Rodovia sem sigla')+'<br>'+esc(p.jurisdicao||'')+' · '+esc(p.revestimento||'');
     else if(cam==='fer') txt=esc(p.nome||'Ferrovia')+(p.concessionaria?'<br>'+esc(p.concessionaria):'');
     else if(cam==='mda') txt=esc(p.nome||p.tipomassadagua||'Massa d’água');
@@ -655,48 +843,84 @@ function clique(e){
     .setLngLat(e.lngLat).setHTML(partes.join('')).addTo(mapa);
 }
 
-/* ============================ rótulos ============================ */
+/* ============================ rótulos ============================
+ * Cada camada liga e desliga os seus (est.r). Nome comprido vai abreviado:
+ * a sigla da unidade geológica ou do solo, "APA"/"PE" na frente das UCs. */
+const rot=id=>est.c.has(id)&&est.r.has(id);
+// ponto mais "fundo" de um polígono dentro da parte visível (e do município,
+// se o entorno estiver oculto); devolve null se não couber rótulo
+function pontoRotulo(f,vb,minimo,livre){
+  const bb=f._bb||(f._bb=bboxDe(f.geometry)); if(!cruza(bb,vb)) return null;
+  const so=est.o==='ocultar'&&!livre;
+  const lim=so?[Math.max(vb[0],bbMun[0]),Math.max(vb[1],bbMun[1]),Math.min(vb[2],bbMun[2]),Math.min(vb[3],bbMun[3])]:vb;
+  const w=Math.max(bb[0],lim[0]), e=Math.min(bb[2],lim[2]), s=Math.max(bb[1],lim[1]), n=Math.min(bb[3],lim[3]);
+  if(w>=e||s>=n) return null;
+  const polys=poligonos(f.geometry);
+  const vert=[]; polys.forEach(p=>p.forEach(r=>{ const k=Math.max(1,Math.floor(r.length/160)); for(let i=0;i<r.length;i+=k) vert.push(r[i]); }));
+  const cw=mapa.getCanvas().clientWidth, ch=mapa.getCanvas().clientHeight;
+  const vproj=vert.map(v=>mapa.project(v));
+  // guarda alguns candidatos: se o melhor bater em outro rótulo, tenta o seguinte
+  const cand=[];
+  for(let j=1;j<10;j++) for(let i=1;i<10;i++){
+    const pt=[w+(e-w)*i/10, s+(n-s)*j/10];
+    if(!noPoligono(pt,polys)) continue;
+    if(so&&!grade.dentro(pt[0],pt[1])) continue;
+    const P=mapa.project(pt);
+    let d=Math.min(P.x,P.y,cw-P.x,ch-P.y)*1.4;
+    for(const Q of vproj){ const dd=Math.hypot(P.x-Q.x,P.y-Q.y); if(dd<d) d=dd; }
+    if(d>(minimo||12)) cand.push({pt,d,P});
+  }
+  cand.sort((a,b)=>b.d-a.d);
+  const alts=[];
+  for(const c of cand){ if(alts.length>=4) break;
+    if(alts.every(a=>Math.hypot(a.P.x-c.P.x,a.P.y-c.P.y)>40)) alts.push(c); }
+  return alts.length?alts.map(a=>a.pt):null;
+}
 function calculaRotulos(){
   rotulos=[];
-  if(!mapa||!tem('rot')) return;
+  if(!mapa||!pronto) return;
   const b=mapa.getBounds(), vb=[b.getWest(),b.getSouth(),b.getEast(),b.getNorth()];
-  // vizinhos: o ponto mais "fundo" de cada um dentro da parte visível
-  if(est.c.has('viz')&&dados.viz) for(const f of dados.viz){
-    const bb=f._bb||(f._bb=bboxDe(f.geometry)); if(!cruza(bb,vb)) continue;
-    const polys=poligonos(f.geometry), w=Math.max(bb[0],vb[0]), e=Math.min(bb[2],vb[2]),
-          s=Math.max(bb[1],vb[1]), n=Math.min(bb[3],vb[3]);
-    const vert=[]; polys.forEach(p=>p.forEach(r=>{ const k=Math.max(1,Math.floor(r.length/250)); for(let i=0;i<r.length;i+=k) vert.push(r[i]); }));
-    let melhor=null, dm=-1;
-    for(let j=1;j<12;j++) for(let i=1;i<12;i++){
-      const pt=[w+(e-w)*i/12, s+(n-s)*j/12];
-      if(!noPoligono(pt,polys)) continue;
-      const P=mapa.project(pt);
-      let d=Math.min(P.x,P.y,mapa.getCanvas().clientWidth-P.x,mapa.getCanvas().clientHeight-P.y)*1.4;
-      for(const v of vert){ const Q=mapa.project(v); const dd=Math.hypot(P.x-Q.x,P.y-Q.y); if(dd<d) d=dd; if(d<dm) break; }
-      if(d>dm){ dm=d; melhor=pt; }
-    }
-    if(melhor&&dm>18) rotulos.push({tipo:'viz',ll:melhor,txt:f.properties.nome});
+  if(rot('viz')&&dados.viz) for(const f of dados.viz){
+    const pts=pontoRotulo(f,vb,18,true); if(pts) rotulos.push({tipo:'viz',ll:pts[0],alts:pts,txt:f.properties.nome});
   }
-  if(est.c.has('sede')&&dados.sede){
+  if(rot('sede')&&dados.sede){
     const s=dados.sede.find(f=>String(f.properties.geocodigo)===String(ctx.cod));
     if(s) rotulos.push({tipo:'sede',ll:s.geometry.coordinates,txt:s.properties.nome||ctx.nome});
   }
-  if(est.c.has('rod')&&dados.rod){
+  const dentroOuVisivel=c=>est.o==='ocultar'?grade.dentro(c[0],c[1])
+    :c[0]>=vb[0]&&c[0]<=vb[2]&&c[1]>=vb[1]&&c[1]<=vb[3];
+  if(rot('rod')&&dados.rod){
     const por=new Map();
-    for(const f of dados.rod){ const sg=f.properties.sigla; if(!sg||!f._dentro) continue;
-      if(!por.has(sg)) por.set(sg,[]); linhas(f.geometry).forEach(l=>l.forEach(c=>{ if(grade.dentro(c[0],c[1])) por.get(sg).push(c); })); }
-    [...por.entries()].sort((a,b)=>b[1].length-a[1].length).slice(0,8).forEach(([sg,pts])=>{
+    for(const f of dados.rod){ const sg=f.properties.sigla; if(!sg||!est.rt.has(f.properties._k)) continue;
+      if(!por.has(sg)) por.set(sg,[]); linhas(f.geometry).forEach(l=>l.forEach(c=>{ if(dentroOuVisivel(c)) por.get(sg).push(c); })); }
+    [...por.entries()].sort((a,b)=>b[1].length-a[1].length).slice(0,10).forEach(([sg,pts])=>{
       if(pts.length) rotulos.push({tipo:'rod',ll:pts[Math.floor(pts.length/2)],txt:sg.split(/[;,]/)[0].trim()}); });
   }
-  if(est.c.has('hid')&&dados.hid){
+  if(rot('hid')&&dados.hid){
     const por=new Map();
-    for(const f of dados.hid){ const nm=f.properties.nome; if(!nm||!f._dentro) continue;
-      for(const l of linhas(f.geometry)){ const dentro=l.filter(c=>grade.dentro(c[0],c[1]));
+    for(const f of dados.hid){ const nm=f.properties.nome; if(!nm) continue;
+      for(const l of linhas(f.geometry)){ const dentro=l.filter(dentroOuVisivel);
         if(!por.has(nm)) por.set(nm,[]); if(dentro.length>por.get(nm).length) por.set(nm,dentro); } }
-    [...por.entries()].sort((a,b)=>b[1].length-a[1].length).slice(0,5).forEach(([nm,pts])=>{
+    [...por.entries()].sort((a,b)=>b[1].length-a[1].length).slice(0,8).forEach(([nm,pts])=>{
       if(pts.length<3) return;
       const i=Math.floor(pts.length/2), a=pts[Math.max(0,i-1)], c=pts[Math.min(pts.length-1,i+1)];
       rotulos.push({tipo:'rio',ll:pts[i],txt:nm,de:a,ate:c}); });
+  }
+  // polígonos: um rótulo por feição que tenha espaço; a colisão decide o resto
+  for(const id of ['uc','ti','tq','mda','geo','sol','veg','gmf']){
+    if(!rot(id)||!Array.isArray(dados[id])) continue;
+    const cam=CAM[id]; let n=0; const ja=new Set(), porNome=cam.tipo==='sobre';
+    const lista=dados[id].filter(f=>est.o==='ocultar'?f._dentro:(f._dentro||f._vis))
+      .sort((a,b)=>(b._pct||0)-(a._pct||0));
+    for(const f of lista){
+      if(n>=80) break;
+      const txt=cam.rotuloDe?cam.rotuloDe(f.properties):''; if(!txt) continue;
+      if(porNome){ if(ja.has(txt)) continue; ja.add(txt); }
+      const pts=pontoRotulo(f,vb,['uc','ti','tq'].includes(id)?9:10); if(!pts) continue;
+      rotulos.push({tipo:['uc','ti','tq'].includes(id)?'area-nome':id==='mda'?'agua':'area-cod',ll:pts[0],alts:pts,txt,
+        cor:id==='uc'?(f.properties._b||'#1B5E20'):id==='ti'?'#6B3E14':id==='tq'?'#4A2A91':'#1E262C'});
+      n++;
+    }
   }
 }
 
@@ -743,7 +967,7 @@ function desenhaSobre(c,W,H){
     c.restore();
   }
   // rótulos
-  if(tem('rot')) desenhaRotulos(c,proj,M,mw,mh);
+  desenhaRotulos(c,proj,M,mw,mh);
   // moldura e coordenadas
   if(M){
     c.fillStyle='#fff';
@@ -771,19 +995,29 @@ function halo(c,txt,x,y,cor,largura){
 }
 function desenhaRotulos(c,proj,M,mw,mh){
   // Caixas ocupadas: escala, norte e cada rótulo já posto. Rótulo que bateria
-  // em outro não sai; a prioridade é sede, rodovia, rio e por fim vizinho.
+  // em outro não sai. Prioridade: sede, rodovia, rio, territórios, água,
+  // códigos de unidade e por fim os vizinhos.
   const ocup=[]; if(tem('esc')) ocup.push([M,M+mh-44,M+190,M+mh]); if(tem('nor')) ocup.push([M+mw-46,M,M+mw,M+56]);
   const bate=b=>ocup.some(o=>b[0]<o[2]&&b[2]>o[0]&&b[1]<o[3]&&b[3]>o[1]);
   const fora=b=>b[0]<M||b[2]>M+mw||b[1]<M||b[3]>M+mh;
-  const prio={sede:0,rod:1,rio:2,viz:3};
+  const prio={sede:0,rod:1,rio:2,'area-nome':3,agua:4,'area-cod':5,viz:6};
   c.save(); c.beginPath(); c.rect(M,M,mw,mh); c.clip();
   c.textAlign='center'; c.textBaseline='middle';
+  const simples=(r,x0,y0,fonte,cor,halo0)=>{
+    c.font=fonte; const tw=c.measureText(r.txt).width/2+3;
+    for(const ll of r.alts||[r.ll]){
+      const [x,y]=ll===r.ll?[x0,y0]:proj(ll), b=[x-tw,y-8,x+tw,y+8];
+      if(fora(b)||bate(b)) continue;
+      ocup.push(b); halo(c,r.txt,x,y,cor,halo0); return;
+    }
+  };
   for(const r of [...rotulos].sort((a,b)=>prio[a.tipo]-prio[b.tipo])){
     const [x,y]=proj(r.ll);
-    if(r.tipo==='viz'){
-      c.font='italic 11px '+FONTE_UI; const tw=c.measureText(r.txt).width/2+3, b=[x-tw,y-8,x+tw,y+8];
-      if(fora(b)||bate(b)) continue; ocup.push(b); halo(c,r.txt,x,y,'#66727D');
-    }else if(r.tipo==='sede'){
+    if(r.tipo==='viz') simples(r,x,y,'italic 11px '+FONTE_UI,'#66727D');
+    else if(r.tipo==='area-nome') simples(r,x,y,'600 10.5px '+FONTE_UI,r.cor,3.4);
+    else if(r.tipo==='area-cod') simples(r,x,y,'600 10px '+FONTE_UI,r.cor,2.8);
+    else if(r.tipo==='agua') simples(r,x,y,'italic 10.5px '+FONTE_UI,'#22639E');
+    else if(r.tipo==='sede'){
       c.font='600 12.5px '+FONTE_UI; const tw=c.measureText(r.txt).width;
       ocup.push([x-7,y-9,x+12+tw,y+8]);
       c.textAlign='left'; halo(c,r.txt,x+8,y-1,'#10161C',3.6); c.textAlign='center';
@@ -839,51 +1073,96 @@ function distancia(a,b){
 }
 
 /* ====================== legenda, título, fontes ====================== */
+// Legenda: com o entorno oculto, só o que toca o município; com o entorno à
+// mostra, também o que aparece na tela fora dele ("fora" no lugar da parcela).
+// it.valor é o texto da coluna da direita; it.tipo 'cabeca' é um subtítulo.
 function itensLegenda(){
-  const blocos=[];
+  const blocos=[], comVis=est.o!=='ocultar';
   const ref=[{tipo:'linha',cor:'#1A1A1A',w:2,rotulo:'Limite municipal'}];
   if(est.c.has('viz')) ref.push({tipo:'linha',cor:'#8C98A4',w:1,rotulo:'Limite dos municípios vizinhos'});
-  if(est.c.has('sede')&&legendas.sede&&legendas.sede.itens.length){
+  if(est.c.has('sede')&&Array.isArray(dados.sede)&&dados.sede.some(f=>f.properties._alvo))
     ref.push({tipo:'ponto',cor:'#1A1A1A',rotulo:'Sede municipal'});
-    if(est.o!=='ocultar'&&dados.sede&&dados.sede.length>1) ref.push({tipo:'ponto',cor:'#ffffff',borda:'#5B6670',rotulo:'Sede de município vizinho'});
-  }
-  for(const id of ['rod','fer']) if(est.c.has(id)&&legendas[id]) ref.push(...legendas[id].itens);
+  for(const id of ['rod','fer']) if(est.c.has(id)&&Array.isArray(dados[id])) ref.push(...linhasLegenda(id));
   blocos.push({tit:'Convenções',itens:ref});
-  if((est.c.has('hid')&&legendas.hid)||(est.c.has('mda')&&legendas.mda)){
-    const it=[]; if(est.c.has('hid')&&legendas.hid) it.push(...legendas.hid.itens);
-    if(est.c.has('mda')&&legendas.mda&&legendas.mda.itens.length) it.push({tipo:'area',cor:AGUA,borda:AGUA_L,rotulo:'Massa d’água'});
-    if(it.length) blocos.push({tit:'Hidrografia',itens:it,
-      nota:!dados.hid||!dados.hid.soNomeados?'':dados.hid.soNomeados==='rios'
-        ?'Município muito extenso: só os cursos d’água chamados de rio na BC250.'
-        :'Município extenso: só os cursos d’água com nome na BC250.'});
-  }
+  const agua=[];
+  if(est.c.has('hid')&&Array.isArray(dados.hid)) agua.push(...linhasLegenda('hid'));
+  if(est.c.has('mda')&&Array.isArray(dados.mda)&&dados.mda.some(naLegenda))
+    agua.push({tipo:'area',cor:AGUA,borda:AGUA_L,rotulo:'Massa d’água'});
+  if(agua.length) blocos.push({tit:'Hidrografia',itens:agua,
+    nota:!dados.hid||!dados.hid.soNomeados?'':dados.hid.soNomeados==='rios'
+      ?'Município muito extenso: só os cursos d’água chamados de rio.'
+      :'Município extenso: só os cursos d’água com nome.'});
   for(const id of ['uso','veg','geo','sol','gmf','uc','ti','tq']){
     if(!est.c.has(id)) continue;
-    const cam=CAM[id], lg=legendas[id];
-    const tit={uso:'Cobertura e uso da terra (2020)',veg:'Vegetação',geo:'Unidades geológicas',
+    const cam=CAM[id];
+    const tit={uso:'Cobertura e uso da terra ('+(est.u==='ibge'?2020:est.a)+')',veg:'Vegetação',geo:'Unidades geológicas',
       sol:'Solos',gmf:'Unidades geomorfológicas',uc:'Unidades de conservação',ti:'Terras indígenas',
       tq:'Territórios quilombolas'}[id];
-    if(!lg){ blocos.push({tit,itens:[],nota:status[id]&&status[id].erro?'não foi possível carregar':'carregando…'}); continue; }
-    if(cam.tipo==='sobre'){
-      blocos.push({tit,itens:lg.itens,nota:lg.itens.length?'Ocupam '+pct(lg.total)+' do território municipal.'
-        :'Nenhuma no território municipal.'});
-    }else blocos.push({tit,itens:lg.itens,pct:true,nota:lg.itens.length?'':'Sem dados para o município.'});
+    if(!dados[id]||!legendas[id]){ blocos.push({tit,itens:[],nota:status[id]&&status[id].erro?'não foi possível carregar':'carregando…'}); continue; }
+    if(id==='uso'){
+      const it=legendas.uso.itens.map(x=>({...x,valor:pct(x.pct)}));
+      if(comVis&&usoVista) for(const c of USO_FONTES[est.u].classes)
+        if(usoVista.has(c.rotulo)&&!it.some(x=>x.rotulo===c.rotulo)) it.push({tipo:'area',cor:c.cor,rotulo:c.rotulo,valor:'fora'});
+      blocos.push({tit,itens:it,nota:it.length?'':'Sem dados para o município.'});
+    }else if(cam.tipo==='sobre'){
+      // um registro por nome (uma unidade pode vir em mais de um polígono)
+      const vistosN=new Set();
+      const fs=dados[id].filter(naLegenda).sort((a,b)=>(b._pct||0)-(a._pct||0))
+        .filter(f=>{ const k=cam.nomeDe(f.properties); if(vistosN.has(k)) return false; vistosN.add(k); return true; });
+      const it=[];
+      const grupos=id==='uc'?['Proteção Integral','Uso Sustentável']:[null];
+      for(const g of grupos){
+        const daqui=fs.filter(f=>!g||f._cl.k===g); if(!daqui.length) continue;
+        if(g) it.push({tipo:'cabeca',rotulo:g});
+        for(const f of daqui) it.push({tipo:'area',cor:f.properties._c,borda:f.properties._b,
+          rotulo:cam.nomeDe(f.properties),valor:f._dentro&&f._pct>0?pct(f._pct):f._dentro?'<1%':'fora'});
+      }
+      const tot=legendas[id].total;
+      blocos.push({tit,itens:it,nota:it.length?(tot>0?'No conjunto, ocupam '+pct(tot)+' do território municipal.':'Nenhuma dentro do município.')
+        :'Nenhuma '+(comVis?'na área do mapa.':'no território municipal.')});
+    }else{
+      const vistos=new Map();
+      for(const f of dados[id]) if(naLegenda(f)&&!vistos.has(f._cl.k)) vistos.set(f._cl.k,f._cl);
+      const pm=legendas[id].pct;
+      const it=[...vistos.values()].map(c=>({tipo:'area',cor:c.cor,rotulo:c.rotulo,
+        ord:pm.has(c.k)?pm.get(c.k):-1,valor:pm.has(c.k)?pct(pm.get(c.k)):'fora'}))
+        .sort((a,b)=>b.ord-a.ord);
+      blocos.push({tit,itens:it,nota:it.length?'':'Sem dados para o município.'});
+    }
   }
   return blocos;
 }
+function linhasLegenda(id){
+  const vistos=new Map();
+  for(const f of dados[id]){
+    if(!naLegenda(f)) continue;
+    if(id==='rod'&&!est.rt.has(f._cl.k)) continue;
+    if(!vistos.has(f._cl.k)) vistos.set(f._cl.k,f._cl);
+  }
+  const ordem=['f','e','m'];
+  return [...vistos.values()].sort((a,b)=>ordem.indexOf(a.k)-ordem.indexOf(b.k))
+    .map(c=>({tipo:'linha',cor:c.cor,w:c.w,ferrovia:c.ferrovia,rotulo:c.rotulo}));
+}
 function pct(v){
   if(v===undefined||v===null) return '';
-  // só entra na legenda o que toca o município; parcela zero é lasca menor que um pixel da grade
+  // só entra o que toca o município; parcela zero é lasca menor que um pixel da grade
   if(v<.005) return '<1%';
   return (v*100).toLocaleString('pt-BR',{maximumFractionDigits:v<.1?1:0})+'%';
 }
 function amostraHTML(it){
-  if(it.tipo==='linha') return '<i class="linha" style="border-top:'+Math.max(1.5,it.w||1)+'px '+(it.tracejado?'dashed':'solid')+' '+it.cor+'"></i>';
+  if(it.tipo==='linha'){
+    const w=Math.max(1.5,it.w||1);
+    const corpo=it.ferrovia
+      ?'<line x1="0" y1="6" x2="18" y2="6" stroke="#1A1A1A" stroke-width="3.4"/><line x1="0" y1="6" x2="18" y2="6" stroke="#fff" stroke-width="1.6" stroke-dasharray="3 3"/>'
+      :'<line x1="0" y1="6" x2="18" y2="6" stroke="'+it.cor+'" stroke-width="'+w+'"'+(it.tracejado?' stroke-dasharray="4 3"':'')+'/>';
+    return '<svg class="am" width="18" height="12" viewBox="0 0 18 12" aria-hidden="true">'+corpo+'</svg>';
+  }
   if(it.tipo==='ponto') return '<i class="ponto" style="background:'+it.cor+(it.borda?';box-shadow:inset 0 0 0 1.3px '+it.borda:'')+'"></i>';
   return '<i style="background:'+it.cor+(it.borda?';box-shadow:inset 0 0 0 1.5px '+it.borda:'')+
     ';opacity:'+(it.borda?.85:1)+'"></i>';
 }
 function desenhaLegenda(){
+  if(!el) return;
   const L=el.querySelector('.geo-leg');
   L.hidden=!tem('leg')&&!tem('loc');
   let h='';
@@ -893,8 +1172,8 @@ function desenhaLegenda(){
     h+='<h4>'+esc(b.tit)+'</h4>';
     if(b.nota&&!b.itens.length){ h+='<p class="vazio">'+esc(b.nota)+'</p>'; continue; }
     for(const it of b.itens){
-      h+='<div class="it">'+amostraHTML(it)+'<span>'+esc(it.rotulo)+'</span><span class="pct">'+(b.pct?pct(it.pct):'')+'</span></div>';
-      if(it.lista&&it.lista.length) h+='<ul class="lista">'+it.lista.map(x=>'<li>'+esc(x.nome)+' · '+pct(x.pct)+'</li>').join('')+'</ul>';
+      if(it.tipo==='cabeca'){ h+='<p class="cabeca">'+esc(it.rotulo)+'</p>'; continue; }
+      h+='<div class="it">'+amostraHTML(it)+'<span>'+esc(it.rotulo)+'</span><span class="pct">'+esc(it.valor||'')+'</span></div>';
     }
     if(b.nota&&b.itens.length) h+='<p class="vazio" style="margin-top:4px">'+esc(b.nota)+'</p>';
   }
@@ -923,7 +1202,13 @@ function desenhaInset(c,qual,W,H){
     c.strokeStyle='#C4452B'; c.lineWidth=1.4; c.stroke();
   }
 }
-function tituloPadrao(){ return (TITULOS[est.p]||'Mapa')+' — '+ctx.nome+' ('+ctx.sigla+')'; }
+function temaDoMapa(){
+  const ts=TEMAS.filter(([id])=>est.c.has(id)).map(([,n])=>n);
+  if(!ts.length) return 'Mapa de localização';
+  const m=ts.map((t,i)=>i?t.charAt(0).toLowerCase()+t.slice(1):t);
+  return m.length===1?m[0]:m.slice(0,-1).join(', ')+' e '+m[m.length-1];
+}
+function tituloPadrao(){ return temaDoMapa()+' — '+ctx.nome+' ('+ctx.sigla+')'; }
 function desenhaTitulo(){
   const t=el.querySelector('.geo-folha .tit'); t.hidden=!tem('tit');
   if(!tituloLivre) est.t=tituloPadrao();
@@ -932,7 +1217,7 @@ function desenhaTitulo(){
 }
 function fontes(){
   const fs=new Set([F_BC250]);
-  for(const id of est.c) if(CAM[id]) fs.add(CAM[id].fonte);
+  for(const id of est.c) if(CAM[id]) fs.add(fonteDe(id));
   return [...fs];
 }
 function textoRodape(){
@@ -945,17 +1230,20 @@ function textoRodape(){
 function desenhaRodape(){
   const r=el.querySelector('.geo-folha .rodape'); r.hidden=!tem('fon'); r.textContent=textoRodape();
 }
-function atualizaFonte(){ /* a fonte vem da definição da camada; nada a fazer por ora */ }
 
 /* ============================ painel ============================ */
 function desenhaPainel(){
   const P=el.querySelector('.geo-painel');
+  // o botão fica marcado enquanto as camadas forem as dele
+  const igual=p=>p.cam.length===est.c.size&&p.cam.every(x=>est.c.has(x));
   P.querySelector('.geo-presets').innerHTML=PRESETS.map(p=>
-    '<button type="button" data-p="'+p.id+'" aria-pressed="'+(p.id===est.p)+'">'+esc(p.nome)+'</button>').join('');
+    '<button type="button" data-p="'+p.id+'" aria-pressed="'+igual(p)+'">'+esc(p.nome)+'</button>').join('');
   P.querySelectorAll('.geo-presets button').forEach(b=>b.onclick=()=>{
     const novo=estadoPadrao(b.dataset.p); const els=est.e;
     // elementos escolhidos à mão continuam; o mapa de localização entra e sai com o filtro
     novo.e=new Set([...els].filter(k=>k!=='loc')); if((PRESETS.find(x=>x.id===novo.p).els||[]).includes('loc')) novo.e.add('loc');
+    // fundo, entorno, rótulos, rodovias e fonte do uso escolhidos à mão também continuam
+    novo.f=est.f; novo.o=est.o; novo.r=est.r; novo.rt=est.rt; novo.u=est.u; novo.a=est.a;
     est=novo; tituloLivre=false; desenhaPainel(); aplicaEstado(true); aviso(); });
   desenhaPainelCamadas();
   P.querySelector('.geo-fundo').innerHTML=Object.entries(FUNDOS).map(([k,f])=>
@@ -983,16 +1271,36 @@ function desenhaPainelCamadas(){
         else if(s.n!==undefined) st=s.n?(s.n.toLocaleString('pt-BR')+(s.parcial?'+':'')+(s.nomeados==='rios'?' rios':s.nomeados?' com nome':'')):'nenhuma aqui';
       }
       const [t,cor]=c.amostra;
-      return '<label class="geo-cam"><input type="checkbox" data-c="'+c.id+'"'+(on?' checked':'')+'>'+
+      const aa=ROTULAVEIS.includes(c.id)&&on
+        ?'<button type="button" class="geo-aa" data-r="'+c.id+'" aria-pressed="'+est.r.has(c.id)+'" title="Rótulos de '+esc(c.nome.toLowerCase())+'">Aa</button>'
+        :'<span></span>';
+      let sub='';
+      if(on&&c.id==='rod') sub='<div class="geo-sub">'+TIPOS_ROD.map(([k,n])=>
+        '<button type="button" data-rt="'+k+'" aria-pressed="'+est.rt.has(k)+'">'+n+'</button>').join('')+'</div>';
+      if(on&&c.id==='uso') sub='<div class="geo-sub">'+Object.entries(USO_FONTES).map(([k,f])=>
+        '<button type="button" data-u="'+k+'" aria-pressed="'+(est.u===k)+'">'+f.nome+'</button>').join('')+
+        (est.u==='esri'?'<select class="geo-ano" aria-label="Ano">'+ANOS_ESRI.map(a=>
+          '<option'+(a===est.a?' selected':'')+'>'+a+'</option>').join('')+'</select>':'')+'</div>';
+      return '<div class="geo-linha"><label class="geo-cam"><input type="checkbox" data-c="'+c.id+'"'+(on?' checked':'')+'>'+
         '<span class="amostra'+(t==='linha'?' linha':'')+'" style="'+(t==='linha'?'border-color:'+cor:'background:'+cor)+
         (t==='ponto'?';border-radius:50%;width:9px;height:9px;margin-left:2px':'')+'"></span>'+
-        '<span>'+esc(c.nome)+'</span><span class="est'+(s.erro?' erro':'')+'">'+st+'</span></label>';
+        '<span>'+esc(c.id==='sede'?'Sede municipal':c.nome)+'</span><span class="est'+(s.erro?' erro':'')+'">'+st+'</span></label>'+aa+'</div>'+sub;
     }).join('')+'</div>').join('')+
-    '<div class="geo-grupo"><p>Em estudo</p><div class="geo-cam indisp"><span></span><span></span>'+
-    '<span>Hidrogeologia</span><span class="est">só NE e SE</span></div></div>';
+    '<div class="geo-grupo"><p>Em estudo</p><div class="geo-linha"><div class="geo-cam indisp"><span></span><span></span>'+
+    '<span>Hidrogeologia</span><span class="est">só NE e SE</span></div><span></span></div></div>';
   P.querySelectorAll('input[data-c]').forEach(i=>i.onchange=()=>{
     if(i.checked) est.c.add(i.dataset.c); else est.c.delete(i.dataset.c);
-    aplicaEstado(); desenhaPainelCamadas(); aviso(); });
+    aplicaEstado(); desenhaPainel(); aviso(); });
+  P.querySelectorAll('button[data-r]').forEach(b=>b.onclick=()=>{
+    const id=b.dataset.r; if(est.r.has(id)) est.r.delete(id); else est.r.add(id);
+    desenhaPainelCamadas(); calculaRotulos(); agendaSobre(); aviso(); });
+  P.querySelectorAll('button[data-rt]').forEach(b=>b.onclick=()=>{
+    const k=b.dataset.rt; if(est.rt.has(k)){ if(est.rt.size>1) est.rt.delete(k); } else est.rt.add(k);
+    desenhaPainelCamadas(); aplicaEstado(); aviso(); });
+  P.querySelectorAll('button[data-u]').forEach(b=>b.onclick=()=>{
+    est.u=b.dataset.u; desenhaPainelCamadas(); aplicaEstado(); aviso(); });
+  const ano=P.querySelector('.geo-ano');
+  if(ano) ano.onchange=()=>{ est.a=+ano.value; aplicaEstado(); aviso(); };
   P.querySelectorAll('button[data-tenta]').forEach(b=>b.onclick=e=>{ e.preventDefault();
     const id=b.dataset.tenta; delete dados[id]; delete status[id]; alimentados.delete(id); aplicaEstado(); });
 }
@@ -1053,7 +1361,7 @@ async function exportar(botao){
   }
 }
 function nomeArquivo(){
-  const s=(TITULOS[est.p]||'mapa')+' '+ctx.nome+' '+ctx.sigla;
+  const s=temaDoMapa()+' '+ctx.nome+' '+ctx.sigla;
   return 'mapa-'+s.normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase()
     .replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')+'.png';
 }
@@ -1089,8 +1397,11 @@ function desenhaLegendaCanvas(c,x,y,w,so_mede){
     yy+=18;
     if(b.nota&&!b.itens.length){ c.font='11.5px '+FONTE_UI; if(!so_mede){ c.fillStyle='#6E787E'; c.fillText(b.nota,x,yy); } yy+=17; continue; }
     for(const it of b.itens){
+      if(it.tipo==='cabeca'){
+        c.font='600 11.5px '+FONTE_UI; if(!so_mede){ c.fillStyle='#3A454C'; c.fillText(it.rotulo,x,yy+2); } yy+=17; continue;
+      }
       c.font='12px '+FONTE_UI;
-      const pc=b.pct?pct(it.pct):'', pw=pc?c.measureText(pc).width+6:0;
+      const pc=it.valor||'', pw=pc?c.measureText(pc).width+6:0;
       const ls=quebra(c,it.rotulo,w-26-pw);
       if(!so_mede){
         amostraCanvas(c,it,x,yy);
@@ -1098,12 +1409,6 @@ function desenhaLegendaCanvas(c,x,y,w,so_mede){
         if(pc){ c.fillStyle='#6E787E'; c.textAlign='right'; c.fillText(pc,x+w,yy); c.textAlign='left'; }
       }
       yy+=ls.length*15+3;
-      if(it.lista) for(const z of it.lista){
-        c.font='11px '+FONTE_UI;
-        const zs=quebra(c,z.nome+' · '+pct(z.pct),w-26);
-        if(!so_mede){ c.fillStyle='#6E787E'; zs.forEach((l,i)=>c.fillText(l,x+26,yy+i*14)); }
-        yy+=zs.length*14+1;
-      }
     }
     if(b.nota&&b.itens.length){ c.font='11px '+FONTE_UI; const ns=quebra(c,b.nota,w);
       if(!so_mede){ c.fillStyle='#6E787E'; ns.forEach((l,i)=>c.fillText(l,x,yy+2+i*14)); } yy+=ns.length*14+4; }
@@ -1113,7 +1418,10 @@ function desenhaLegendaCanvas(c,x,y,w,so_mede){
 }
 function amostraCanvas(c,it,x,y){
   c.save();
-  if(it.tipo==='linha'){
+  if(it.tipo==='linha'&&it.ferrovia){
+    c.strokeStyle='#1A1A1A'; c.lineWidth=3.4; c.beginPath(); c.moveTo(x,y+7); c.lineTo(x+18,y+7); c.stroke();
+    c.strokeStyle='#fff'; c.lineWidth=1.6; c.setLineDash([3,3]); c.beginPath(); c.moveTo(x,y+7); c.lineTo(x+18,y+7); c.stroke();
+  }else if(it.tipo==='linha'){
     c.strokeStyle=it.cor; c.lineWidth=Math.max(1.5,it.w||1); if(it.tracejado) c.setLineDash([4,3]);
     c.beginPath(); c.moveTo(x,y+7); c.lineTo(x+18,y+7); c.stroke();
   }else if(it.tipo==='ponto'){
@@ -1166,9 +1474,9 @@ function baixaPacote(){
   for(const id of Object.keys(nomes)){
     if(!est.c.has(id)||!Array.isArray(dados[id])) continue;
     arq.push([nomes[id]+'.geojson',fc(dados[id].filter(f=>f._dentro))]);
-    leia.push('- '+nomes[id]+': '+CAM[id].fonte);
+    leia.push('- '+nomes[id]+': '+fonteDe(id));
   }
-  if(est.c.has('uso')) leia.push('','A cobertura e uso da terra é imagem (WMS do IBGE), não vetor, e não entra no pacote.');
+  if(est.c.has('uso')) leia.push('','A cobertura e uso da terra é imagem, não vetor, e não entra no pacote ('+fonteDe('uso')+').');
   arq.push(['LEIA-ME.txt',leia.join('\r\n')]);
   const a=document.createElement('a'); a.href=URL.createObjectURL(zip(arq));
   a.download='camadas-'+slug.replace(/^-|-$/g,'')+'.zip'; document.body.appendChild(a); a.click(); a.remove();

@@ -80,14 +80,24 @@ tela.
 
 | Camada | Fonte | Como chega |
 |---|---|---|
-| Limite, vizinhos, sedes, rodovias, ferrovias, cursos e massas d'água | IBGE, BC250 2025 | serviço WFS do IBGE, recortado na hora |
+| Limite, vizinhos, sede, rodovias, ferrovias, massas d'água | IBGE, BC250 2025 | serviço WFS do IBGE, recortado na hora |
+| Cursos d'água | IBGE, BC100 em AC, AL, ES, GO, DF, RS e SE; BC250 no resto | idem |
 | Vegetação, geologia, solos, geomorfologia | IBGE, BDiA 1:250.000 | idem |
 | Terras indígenas, territórios quilombolas | IBGE, base territorial do Censo 2022 (de FUNAI e INCRA) | idem |
-| Cobertura e uso da terra | IBGE, monitoramento 2020, grade de 1 km | imagem (WMS) |
+| Cobertura e uso da terra | Impact Observatory/Microsoft/Esri, Sentinel-2 10 m, 2017–2025 (padrão); IBGE 2020, grade de 1 km (opção) | imagem (ImageServer / WMS) |
 | Unidades de conservação | MMA, CNUC | cópia em `dados/camadas/uc/` |
 
-A legenda lista só as classes que tocam o município, com a parcela da área de
-cada uma — o município é rasterizado numa grade de até 600 px e cada classe é
+Com o entorno oculto, a legenda lista só as classes que tocam o município, com
+a parcela da área de cada uma; com o entorno à mostra, entra também o que
+aparece na tela fora dele, marcado "fora". Cada camada tem o seu botão de
+rótulos (Aa); nomes compridos saem abreviados (sigla da unidade geológica ou do
+solo, APA/PE/RPPN na frente das UCs). Cada UC tem cor própria, agrupada na
+legenda por Proteção Integral e Uso Sustentável. O contorno branco entre
+unidades do BDiA não é desenhado sobre as bordas das folhas 1:250.000
+(paralelos inteiros e meridianos a cada 1°30'), que são emendas do
+mapeamento e não contatos.
+
+A parcela da área de cada classe sai assim — o município é rasterizado numa grade de até 600 px e cada classe é
 pintada e contada por cima, sem biblioteca de geometria. Unidades de
 conservação, terras indígenas e quilombos saem pelo nome, com a parcela do
 território que cada um ocupa.
