@@ -1,10 +1,9 @@
 {
-  "divulgacao": "2026-09",
-  "arquivo": "3-tabelas_Setembro de 2026.xlsx",
-  "sumarioExecutivo": "https://www.gov.br/trabalho-e-emprego/pt-br/acesso-a-informacao/acoes-e-programas/programas-projetos-acoes-obras-e-atividades/estatisticas-trabalho/novo-caged/2026/setembro/sumario-executivo_setembro-de-2026.pdf",
-  "mesEstoque": "2026-09",
+  "divulgacao": "2026-10",
+  "arquivo": "3-tabelas_Outubro de 2026.xlsx",
+  "sumarioExecutivo": "https://www.gov.br/trabalho-e-emprego/pt-br/acesso-a-informacao/acoes-e-programas/programas-projetos-acoes-obras-e-atividades/estatisticas-trabalho/novo-caged/2026/outubro/sumario-executivo_outubro-de-2026.pdf",
+  "mesEstoque": "2026-10",
   "janelaFluxos": [
-    "2025-10",
     "2025-11",
     "2025-12",
     "2026-01",
@@ -15,21 +14,22 @@
     "2026-06",
     "2026-07",
     "2026-08",
-    "2026-09"
+    "2026-09",
+    "2026-10"
   ],
   "rotulos": {
-    "caged_estoque": "set/2026",
-    "caged_admissoes": "out/2025 a set/2026",
-    "caged_deslig": "out/2025 a set/2026",
-    "caged_saldo": "out/2025 a set/2026",
-    "caged_var": "out/2025 a set/2026"
+    "caged_estoque": "out/2026",
+    "caged_admissoes": "nov/2025 a out/2026",
+    "caged_deslig": "nov/2025 a out/2026",
+    "caged_saldo": "nov/2025 a out/2026",
+    "caged_var": "nov/2025 a out/2026"
   },
-  "verificadoEm": "2026-11-20 19:00 UTC",
+  "verificadoEm": "2026-12-02 08:35 UTC",
   "totais": {
-    "estoque": 48359577,
-    "admissoes": 26655368,
-    "desligamentos": 25868295,
-    "saldo": 787073,
+    "estoque": 48374598,
+    "admissoes": 26556154,
+    "desligamentos": 25848567,
+    "saldo": 707587,
     "municipios": 5571,
     "conferidoCom": "Tabela 7.1 (Brasil + 27 UFs)"
   }
