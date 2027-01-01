@@ -1,22 +1,22 @@
 {
   "caged_estoque": {
-    "ano": "out/2026",
+    "ano": "nov/2026",
     "fonte": "CAGED — Ministério do Trabalho e Emprego"
   },
   "caged_admissoes": {
-    "ano": "nov/2025 a out/2026",
+    "ano": "dez/2025 a nov/2026",
     "fonte": "CAGED — Ministério do Trabalho e Emprego"
   },
   "caged_deslig": {
-    "ano": "nov/2025 a out/2026",
+    "ano": "dez/2025 a nov/2026",
     "fonte": "CAGED — Ministério do Trabalho e Emprego"
   },
   "caged_saldo": {
-    "ano": "nov/2025 a out/2026",
+    "ano": "dez/2025 a nov/2026",
     "fonte": "CAGED — Ministério do Trabalho e Emprego"
   },
   "caged_var": {
-    "ano": "nov/2025 a out/2026",
+    "ano": "dez/2025 a nov/2026",
     "fonte": "CAGED — Ministério do Trabalho e Emprego"
   }
 }
